@@ -2,11 +2,21 @@
 #if defined(__APPLE__) && !(TARGET_OS_IPHONE)
 #include <Cocoa/Cocoa.h>
 #include <SystemConfiguration/SystemConfiguration.h>
-#elif TARGET_OS_IOS
+#elif TARGET_OS_IOS || TARGET_OS_TV
 #include <Foundation/Foundation.h>
 #endif
 
 #include "mega.h"
+
+// NSURLVolumeAvailableCapacityForImportantUsageKey is __TVOS_PROHIBITED; the
+// plain available-capacity key is the closest tvOS-supported equivalent. It
+// reports raw free bytes rather than what the OS would purge for important
+// usage, so tvOS sees a slightly more conservative number.
+#if TARGET_OS_TV
+#define MEGA_VOLUME_CAPACITY_KEY NSURLVolumeAvailableCapacityKey
+#else
+#define MEGA_VOLUME_CAPACITY_KEY NSURLVolumeAvailableCapacityForImportantUsageKey
+#endif
 
 using namespace mega;
 using namespace std;
@@ -173,7 +183,7 @@ std::optional<std::int64_t> availableDiskSpaceForImportantUsage(const std::strin
 
         NSError* error = nil;
         NSDictionary<NSURLResourceKey, id>* values =
-            [url resourceValuesForKeys:@[NSURLVolumeAvailableCapacityForImportantUsageKey]
+            [url resourceValuesForKeys:@[MEGA_VOLUME_CAPACITY_KEY]
                                  error:&error];
         if (!values)
         {
@@ -182,7 +192,7 @@ std::optional<std::int64_t> availableDiskSpaceForImportantUsage(const std::strin
             return std::nullopt;
         }
 
-        NSNumber* bytes = values[NSURLVolumeAvailableCapacityForImportantUsageKey];
+        NSNumber* bytes = values[MEGA_VOLUME_CAPACITY_KEY];
         if (!bytes)
         {
             LOG_warn << "availableDiskSpaceForImportantUsage: key unavailable for " << path;

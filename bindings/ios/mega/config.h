@@ -145,7 +145,15 @@
 
 #define ENABLE_CHAT 1
 
+/* MediaInfo only feeds media-attribute generation on upload. relay is a
+   read-only client and no tvOS slice of libmediainfo/libzen exists, so the
+   tvOS build compiles without it. */
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+#if !(defined(__APPLE__) && TARGET_OS_TV)
 #define USE_MEDIAINFO 1
+#endif
 
 #define UNICODE 1
 

@@ -28,15 +28,26 @@
 #include "mega/serialize64.h"
 #include "mega/testhooks.h"
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
+#if defined(__APPLE__) && TARGET_OS_TV
+// tvOS: Apple's libicucore exports no ICU C++ symbols and ships no ucol.h.
+#include "mega/tvos/icu_c_shim.h"
+#include <unicode/utypes.h>
+#else
 #include <unicode/coll.h>
 #include <unicode/errorcode.h>
 #include <unicode/stringpiece.h>
 #include <unicode/ucol.h>
 #include <unicode/unistr.h>
 #include <unicode/utypes.h>
+#endif
 #include <utf8proc/utf8proc.h>
 
 #include <cctype>
+#include <cstring>
 #include <iomanip>
 #include <memory>
 
@@ -3959,6 +3970,81 @@ SplitResult split(const std::string& value, char delimiter)
     return split(value.data(), value.size(), delimiter);
 }
 
+#if defined(__APPLE__) && TARGET_OS_TV
+
+// tvOS build of the collator, driven through ICU's C API. Semantics are kept
+// identical to the C++ path above: English locale, TERTIARY strength, numeric
+// (natural) ordering on, with a byte-compare tiebreak so that 0/00/01/001 and
+// a0/a00/0a00/00a0 still order deterministically.
+namespace
+{
+struct CollatorDeleter
+{
+    void operator()(UCollator* c) const
+    {
+        if (c)
+            ucol_close(c);
+    }
+};
+} // namespace
+
+using CollatorPtr = std::unique_ptr<UCollator, CollatorDeleter>;
+
+[[nodiscard]] static CollatorPtr createCollator()
+{
+    UErrorCode ec = U_ZERO_ERROR;
+    CollatorPtr collator{ucol_open("en", &ec)};
+    if (U_FAILURE(ec) || !collator)
+    {
+        LOG_err << "ICU::collator fail to createInstance: " << ec;
+        return nullptr;
+    }
+
+    ucol_setStrength(collator.get(), MEGA_UCOL_TERTIARY);
+
+    // Enable numeric ordering, E.g. 2 < 12
+    ucol_setAttribute(collator.get(), MEGA_UCOL_NUMERIC_COLLATION, MEGA_UCOL_ON, &ec);
+    if (U_FAILURE(ec))
+    {
+        LOG_err << "ICU::collator fail to setAttribute UCOL_NUMERIC_COLLATION: " << ec;
+        return nullptr;
+    }
+
+    return collator;
+}
+
+// Byte-wise tiebreak standing in for icu::StringPiece::compare.
+static int piece_compare(const char* i, int32_t iSize, const char* j, int32_t jSize)
+{
+    const int32_t n = iSize < jSize ? iSize : jSize;
+    if (const int r = n ? std::memcmp(i, j, static_cast<size_t>(n)) : 0; r != 0)
+        return r < 0 ? -1 : 1;
+    return iSize == jSize ? 0 : (iSize < jSize ? -1 : 1);
+}
+
+static int naturalsorting_compare_impl(const char* i, int32_t iSize, const char* j, int32_t jSize)
+{
+    // Thread local for multithread safety and performance
+    const static thread_local CollatorPtr collator{createCollator()};
+    if (!collator)
+    {
+        assert(false && "No collator");
+        return piece_compare(i, iSize, j, jSize);
+    }
+
+    UErrorCode ec{U_ZERO_ERROR};
+    const int result = ucol_strcollUTF8(collator.get(), i, iSize, j, jSize, &ec);
+    if (U_FAILURE(ec))
+    {
+        assert(false && "compareUTF8 error");
+        return piece_compare(i, iSize, j, jSize);
+    }
+
+    return result != 0 ? result : piece_compare(i, iSize, j, jSize);
+}
+
+#else
+
 using CollatorPtr = std::unique_ptr<icu::Collator>;
 
 // Set up a collator for numeric (natural) sorting, so it behaves the same as
@@ -4017,6 +4103,28 @@ static int naturalsorting_compare(icu::StringPiece i, icu::StringPiece j)
     return result != 0 ? result : i.compare(j);
 }
 
+#endif // __APPLE__ && TARGET_OS_TV
+
+#if defined(__APPLE__) && TARGET_OS_TV
+
+int naturalsorting_compare(const char* i, const char* j)
+{
+    return naturalsorting_compare_impl(i,
+                                       static_cast<int32_t>(std::strlen(i)),
+                                       j,
+                                       static_cast<int32_t>(std::strlen(j)));
+}
+
+int naturalsorting_compare(const char* i, int iSize, const char* j, int jSize)
+{
+    return naturalsorting_compare_impl(i,
+                                       static_cast<int32_t>(iSize),
+                                       j,
+                                       static_cast<int32_t>(jSize));
+}
+
+#else
+
 int naturalsorting_compare(const char* i, const char* j)
 {
     return naturalsorting_compare(icu::StringPiece{i}, icu::StringPiece{j});
@@ -4027,6 +4135,8 @@ int naturalsorting_compare(const char* i, int iSize, const char* j, int jSize)
     return naturalsorting_compare(icu::StringPiece{i, static_cast<int32_t>(iSize)},
                                   icu::StringPiece{j, static_cast<int32_t>(jSize)});
 }
+
+#endif // __APPLE__ && TARGET_OS_TV
 
 std::string ensureAsteriskSurround(std::string str)
 {
