@@ -26,7 +26,9 @@
 #else
 #import <AppKit/NSImage.h>
 #endif
+#if !TARGET_OS_TV
 #import <QuickLookThumbnailing/QuickLookThumbnailing.h>
+#endif
 
 const CGFloat COMPRESSION_QUALITY = 0.8f;
 const int THUMBNAIL_MIN_SIZE = 200;
@@ -173,6 +175,38 @@ bool GfxProviderCG::resizebitmap(int rw, int rh, string* imageOut, Hint) {
     CGSize size = CGSizeMake(rw, rh);
     __block NSData *data = nil;
 
+#if TARGET_OS_TV
+    // QuickLookThumbnailing is absent from the tvOS SDK. Generate the thumbnail
+    // with UIImage directly -- this is the same path QuickLook's completion
+    // handler already falls back to when generation fails, so behaviour matches
+    // iOS whenever QuickLook would have failed, and only loses QuickLook's
+    // richer representations when it would have succeeded.
+    {
+        NSString *path = ((__bridge NSURL *)sourceURL).path;
+        if ([NSFileManager.defaultManager fileExistsAtPath:path]) {
+            UIImage *image = [UIImage imageWithContentsOfFile:path];
+            UIImage *thumb = [image imageByPreparingThumbnailOfSize:size];
+            if (thumb) {
+                if (isThumbnail) {
+                    CGImageRef newImage = CGImageCreateWithImageInRect(
+                        thumb.CGImage,
+                        tileRect(CGImageGetWidth(thumb.CGImage), CGImageGetHeight(thumb.CGImage)));
+                    data = UIImageJPEGRepresentation([UIImage imageWithCGImage:newImage],
+                                                     COMPRESSION_QUALITY);
+                    if (newImage) {
+                        CFRelease(newImage);
+                    }
+                } else {
+                    data = UIImageJPEGRepresentation(thumb, COMPRESSION_QUALITY);
+                }
+            } else {
+                LOG_err << "Could not generate thumbnail for image at path: " << path;
+            }
+        } else {
+            LOG_err << "Could not find the image at path: " << path;
+        }
+    }
+#else
     QLThumbnailGenerationRequest *request = [[QLThumbnailGenerationRequest alloc] initWithFileAtURL:(__bridge NSURL *)sourceURL size:size scale:1.0 representationTypes:QLThumbnailGenerationRequestRepresentationTypeThumbnail];
 
     [QLThumbnailGenerator.sharedGenerator generateBestRepresentationForRequest:request completionHandler:^(QLThumbnailRepresentation * _Nullable thumbnail, NSError * _Nullable error) {
@@ -230,6 +264,7 @@ bool GfxProviderCG::resizebitmap(int rw, int rh, string* imageOut, Hint) {
     
     dispatch_time_t waitTime = dispatch_time(DISPATCH_TIME_NOW, WAIT_60_SECONDS * NSEC_PER_SEC);
     dispatch_semaphore_wait(semaphore, waitTime);
+#endif
     imageOut->assign((char*) data.bytes, data.length);
     return data;
 }

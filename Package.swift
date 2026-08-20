@@ -35,7 +35,6 @@ let package = Package(
                 "src/android",
                 "src/process.cpp",
                 "src/gfx/isolatedprocess.cpp",
-                "src/gfx/GfxProcCG.mm",
                 "src/common/client_adapter_with_sync.cpp",
                 "src/common/platform/windows",
                 "src/file_service/documentation",
