@@ -15,3 +15,4 @@ build-*Release
 /CMakeUserPresets.json
 bindings/ios/3rdparty/tvos-build/
 .build/
+mega-sdk-tvos-build/

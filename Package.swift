@@ -25,7 +25,8 @@ let package = Package(
             dependencies: ["libcryptopp",
                            "libuv",
                            "libcurl",
-                           "libsodium"],
+                           "libsodium",
+                           "libopenssl"],
             path: "./",
             exclude: [
                 "bindings",
@@ -40,7 +41,6 @@ let package = Package(
                 "src/file_service/documentation",
                 "src/fuse/supported",
                 "third_party/utf8proc/utf8proc_data.c",
-                "third_party/evt-tls",
                 "src/win32",
                 "tests",
                 "tools"
@@ -56,6 +56,7 @@ let package = Package(
                 .define("ENABLE_CHAT"),
                 .define("HAVE_LIBUV"),
                 .define("USE_IOS"),
+                .define("USE_OPENSSL"),
                 .define("NDEBUG", .when(configuration: .release))
             ],
             linkerSettings: [
@@ -99,7 +100,10 @@ let package = Package(
             path: "bindings/tvos/xcframework/libsodium.xcframework"),
         .binaryTarget(
             name: "libuv",
-            path: "bindings/tvos/xcframework/libuv.xcframework")
+            path: "bindings/tvos/xcframework/libuv.xcframework"),
+        .binaryTarget(
+            name: "libopenssl",
+            path: "bindings/tvos/xcframework/libopenssl.xcframework")
     ],
     cxxLanguageStandard: .cxx17
 )

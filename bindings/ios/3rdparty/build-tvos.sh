@@ -13,7 +13,9 @@ set -euo pipefail
 TVOS_MIN=17.0
 CORES=$(sysctl -n hw.ncpu)
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-WORK="${TVOS_WORK:-$ROOT/tvos-build}"
+# Never inside the package: SPM globs the target path and libuv/curl source
+# trees contain their own main(), which makes SwiftPM infer an executable target.
+WORK="${TVOS_WORK:-$ROOT/../../../../mega-sdk-tvos-build}"
 SRC="$WORK/src"; OUT="$WORK/out"; XCF="$WORK/xcframework"
 mkdir -p "$SRC" "$OUT" "$XCF"
 
@@ -21,6 +23,7 @@ SODIUM_VERSION="1.0.16"
 UV_VERSION="1.52.1"
 CURL_VERSION="8.1.2"
 CRYPTOPP_VERSION="b6806f47e9fef7556689e7d3e5a458950acd3365"
+OPENSSL_VERSION="3.5.7"
 
 bold() { printf "\033[1;32m==> %s\033[0m\n" "$*"; }
 
@@ -102,8 +105,11 @@ do_curl() {
   fetch "https://curl.se/download/curl-${CURL_VERSION}.tar.gz" "curl.tar.gz"
   rm -rf "$SRC/curl-${CURL_VERSION}"; tar zxf "$SRC/curl.tar.gz" -C "$SRC"
   for p in device simulator; do
+    # MEGA pins its API certificate and aborts unless the SDK is built with
+    # USE_OPENSSL (src/posix/net.cpp), so curl must use OpenSSL, not Secure
+    # Transport -- CURLOPT_SSL_CTX_FUNCTION is OpenSSL-only.
     build_autotools libcurl "$SRC/curl-${CURL_VERSION}" $p \
-      --with-secure-transport --with-zlib --disable-manual --disable-ftp \
+      --with-openssl="$OUT/libopenssl/$p" --with-zlib --disable-manual --disable-ftp \
       --disable-file --disable-ldap --disable-ldaps --disable-rtsp --disable-dict \
       --disable-telnet --disable-tftp --disable-pop3 --disable-imap --disable-smtp \
       --disable-gopher --disable-sspi --enable-ipv6 --disable-smb --disable-ntlm-wb \
@@ -140,11 +146,48 @@ do_cryptopp() {
   make_xcframework libcryptopp libcryptopp.a
 }
 
+
+do_openssl() {
+  bold "openssl $OPENSSL_VERSION"
+  fetch "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz" "openssl.tar.gz"
+  local d="$SRC/openssl-${OPENSSL_VERSION}"
+  rm -rf "$d"; tar zxf "$SRC/openssl.tar.gz" -C "$SRC"
+  for plat in device simulator; do
+    local prefix="$OUT/libopenssl/$plat"
+    rm -rf "$prefix"; mkdir -p "$prefix"
+    (
+      set -e
+      cd "$d"
+      platform_env "$plat"
+      # OpenSSL's iphoneos-cross target is the right shape for tvOS; the -target
+      # flag in CFLAGS is what actually selects the platform. no-async avoids
+      # ucontext/fork machinery, no-tests/no-apps avoid building anything that
+      # would call the tvOS-prohibited process APIs.
+      make distclean >/dev/null 2>&1 || true
+      # Configure splits "-arch arm64" and reads arm64 as a second target, so
+      # every flag has to travel inside CC instead of on the command line.
+      export CC="$CC $CFLAGS"
+      ./Configure iphoneos-cross no-shared no-async no-tests no-engine no-dso no-apps no-docs \
+        no-legacy --prefix="$prefix" --openssldir="$prefix" \
+        >"$WORK/libopenssl-$plat-configure.log" 2>&1
+      make -j"$CORES" build_libs >"$WORK/libopenssl-$plat-make.log" 2>&1
+      make install_dev >>"$WORK/libopenssl-$plat-make.log" 2>&1
+    )
+  done
+  # Two archives, so lipo them into one static lib per platform for the xcframework.
+  for plat in device simulator; do
+    libtool -static -o "$OUT/libopenssl/$plat/lib/libopenssl.a" \
+      "$OUT/libopenssl/$plat/lib/libssl.a" "$OUT/libopenssl/$plat/lib/libcrypto.a" 2>/dev/null
+  done
+  make_xcframework libopenssl libopenssl.a
+}
+
 case "${1:-all}" in
   sodium) do_sodium ;;
   uv)     do_uv ;;
   curl)   do_curl ;;
   cryptopp) do_cryptopp ;;
-  all)    do_sodium; do_uv; do_curl; do_cryptopp ;;
-  *) echo "usage: $0 [sodium|uv|curl|cryptopp|all]"; exit 1 ;;
+  openssl) do_openssl ;;
+  all)    do_sodium; do_uv; do_openssl; do_curl; do_cryptopp ;;
+  *) echo "usage: $0 [sodium|uv|curl|cryptopp|openssl|all]"; exit 1 ;;
 esac
