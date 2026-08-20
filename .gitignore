@@ -13,3 +13,4 @@ build-*Debug
 build-*Release
 *.toml
 /CMakeUserPresets.json
+bindings/ios/3rdparty/tvos-build/
